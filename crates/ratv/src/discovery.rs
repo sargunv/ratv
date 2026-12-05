@@ -286,8 +286,12 @@ fn merge_records(records: &RawMdnsRecords) -> Vec<DiscoveredAtv> {
     by_host.into_values().collect()
 }
 
-/// Discover Apple TVs on the LAN via mDNS (`_companion-link._tcp.local` and `_airplay._tcp.local`).
-pub async fn discover(timeout: Duration) -> Result<Vec<DiscoveredAtv>> {
+/// Browse for up to `timeout`, calling `done` with the merged devices after
+/// every received packet; stop early once `done` returns `true`.
+async fn browse(
+    timeout: Duration,
+    mut done: impl FnMut(&[DiscoveredAtv]) -> bool,
+) -> Result<Vec<DiscoveredAtv>> {
     let (sock, bound_5353) = open_mdns_socket()?;
     let target = SocketAddr::V4(SocketAddrV4::new(MDNS_ADDR, MDNS_PORT));
 
@@ -308,7 +312,12 @@ pub async fn discover(timeout: Duration) -> Result<Vec<DiscoveredAtv>> {
             break;
         }
         match tokio::time::timeout(rem, sock.recv_from(&mut buf)).await {
-            Ok(Ok((n, _src))) => parse_mdns_packet(&buf[..n], &mut records),
+            Ok(Ok((n, _src))) => {
+                parse_mdns_packet(&buf[..n], &mut records);
+                if done(&merge_records(&records)) {
+                    break;
+                }
+            }
             Ok(Err(_)) | Err(_) => break,
         }
     }
@@ -316,13 +325,50 @@ pub async fn discover(timeout: Duration) -> Result<Vec<DiscoveredAtv>> {
     Ok(merge_records(&records))
 }
 
-/// Resolve the current ephemeral Companion Link TCP port for a given Apple TV IP.
+/// Discover Apple TVs on the LAN via mDNS (`_companion-link._tcp.local` and
+/// `_airplay._tcp.local`), listening for the full `timeout`.
+pub async fn discover(timeout: Duration) -> Result<Vec<DiscoveredAtv>> {
+    browse(timeout, |_| false).await
+}
+
+/// Browse mDNS until a device satisfies `predicate`, returning it as soon as
+/// it does, or `None` once `timeout` elapses.
+///
+/// mDNS records arrive incrementally, so `predicate` sees partially resolved
+/// devices and should check every field the caller needs:
+///
+/// ```no_run
+/// # async fn f() -> ratv::discovery::Result<()> {
+/// use std::time::Duration;
+///
+/// let tv = ratv::discovery::discover_first(Duration::from_secs(3), |d| {
+///     d.device_id.as_deref() == Some("AA:BB:CC:DD:EE:FF")
+///         && d.ip.is_some()
+///         && d.companion_port.is_some()
+/// })
+/// .await?;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn discover_first(
+    timeout: Duration,
+    mut predicate: impl FnMut(&DiscoveredAtv) -> bool,
+) -> Result<Option<DiscoveredAtv>> {
+    let mut found = None;
+    browse(timeout, |devices| {
+        found = devices.iter().find(|d| predicate(d)).cloned();
+        found.is_some()
+    })
+    .await?;
+    Ok(found)
+}
+
+/// Resolve the current ephemeral Companion Link TCP port for a given Apple TV IP,
+/// returning as soon as it is observed.
 pub async fn resolve_companion_port(ip: IpAddr, timeout: Duration) -> Result<Option<u16>> {
-    let devices = discover(timeout).await?;
-    Ok(devices
-        .into_iter()
-        .find(|d| d.ip == Some(ip))
-        .and_then(|d| d.companion_port))
+    let device =
+        discover_first(timeout, |d| d.ip == Some(ip) && d.companion_port.is_some()).await?;
+    Ok(device.and_then(|d| d.companion_port))
 }
 
 #[cfg(test)]

@@ -35,7 +35,9 @@ pub use ratv_mrp as mrp;
 pub use ratv_opack as opack;
 
 #[cfg(feature = "discovery")]
-pub use discovery::{DiscoveredAtv, DiscoveryError, discover, resolve_companion_port};
+pub use discovery::{
+    DiscoveredAtv, DiscoveryError, discover, discover_first, resolve_companion_port,
+};
 #[cfg(feature = "airplay")]
 pub use ratv_airplay::{AirPlayMrpClient, AirPlayPairing};
 #[cfg(feature = "companion")]
