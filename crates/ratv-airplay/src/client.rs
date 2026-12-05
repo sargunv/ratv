@@ -25,7 +25,11 @@ use crate::{Error, Result};
 const FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
 
 enum OutboundMrp {
-    Send(Vec<u8>),
+    /// Fire a message; `sent` resolves once its frame is written to the socket.
+    Send {
+        bytes: Vec<u8>,
+        sent: oneshot::Sender<Result<()>>,
+    },
     Request {
         identifier: String,
         bytes: Vec<u8>,
@@ -379,15 +383,26 @@ impl AirPlayMrpClient {
                         let Some(cmd) = maybe_cmd else {
                             break;
                         };
-                        let (mrp_bytes, pending_id) = match cmd {
-                            OutboundMrp::Send(bytes) => (bytes, None),
+                        let (mrp_bytes, pending_id, sent) = match cmd {
+                            OutboundMrp::Send { bytes, sent } => (bytes, None, Some(sent)),
                             OutboundMrp::Request {
                                 identifier,
                                 bytes,
                                 reply,
                             } => {
                                 pending.insert(identifier.clone(), reply);
-                                (bytes, Some(identifier))
+                                (bytes, Some(identifier), None)
+                            }
+                        };
+                        let fail = |pending: &mut HashMap<_, oneshot::Sender<Result<Vec<u8>>>>,
+                                    sent: Option<oneshot::Sender<Result<()>>>,
+                                    err: Error| {
+                            if let Some(sent) = sent {
+                                let _ = sent.send(Err(err));
+                            } else if let Some(waiter) =
+                                pending_id.as_ref().and_then(|id| pending.remove(id))
+                            {
+                                let _ = waiter.send(Err(err));
                             }
                         };
                         match encode_mrp_data_frame(seqno, &mrp_bytes) {
@@ -395,21 +410,16 @@ impl AirPlayMrpClient {
                                 seqno = seqno.wrapping_add(1);
                                 if let Err(err) = data_stream.write_all_encrypted(&frame).await {
                                     warn!(error = %err, "AirPlay DataStream command send failed");
-                                    if let Some(id) = pending_id {
-                                        if let Some(waiter) = pending.remove(&id) {
-                                            let _ = waiter.send(Err(err.into()));
-                                        }
-                                    }
+                                    fail(&mut pending, sent, err.into());
                                     break;
+                                }
+                                if let Some(sent) = sent {
+                                    let _ = sent.send(Ok(()));
                                 }
                             }
                             Err(err) => {
                                 warn!(error = %err, "AirPlay DataStream command encode failed");
-                                if let Some(id) = pending_id {
-                                    if let Some(waiter) = pending.remove(&id) {
-                                        let _ = waiter.send(Err(err));
-                                    }
-                                }
+                                fail(&mut pending, sent, err);
                             }
                         }
                     }
@@ -499,13 +509,14 @@ impl AirPlayMrpClient {
             .clone()
             .ok_or_else(|| Error::Protocol("MRP output device UID is not yet known".into()))?;
         let bytes = ratv_mrp::encode_set_volume(&uid, level)?;
-        self.cmd_tx
-            .send(OutboundMrp::Send(bytes))
-            .await
-            .map_err(|_| Error::SessionClosed)
+        self.send_mrp(bytes).await
     }
 
     /// Send an MRP playback command (`Play`, `Pause`, `Stop`, `NextTrack`, `Seek`, etc.).
+    ///
+    /// Like [`set_volume`](Self::set_volume) and [`wake`](Self::wake), this
+    /// returns once the command is written to the connection, so it is safe to
+    /// disconnect or drop the client immediately afterwards.
     pub async fn send_command(&self, cmd: MrpCommand) -> Result<()> {
         match cmd {
             MrpCommand::SkipForward(s) | MrpCommand::SkipBackward(s) if !s.is_finite() => {
@@ -521,19 +532,24 @@ impl AirPlayMrpClient {
             _ => {}
         }
         let bytes = ratv_mrp::encode_send_command(cmd);
-        self.cmd_tx
-            .send(OutboundMrp::Send(bytes))
-            .await
-            .map_err(|_| Error::SessionClosed)
+        self.send_mrp(bytes).await
     }
 
     /// Send an MRP `WAKE_DEVICE_MESSAGE`.
     pub async fn wake(&self) -> Result<()> {
         let bytes = ratv_mrp::encode_wake_device();
+        self.send_mrp(bytes).await
+    }
+
+    /// Queue an MRP message and wait until its frame is written to the
+    /// DataStream socket, so dropping the client afterwards cannot lose it.
+    async fn send_mrp(&self, bytes: Vec<u8>) -> Result<()> {
+        let (sent, sent_rx) = oneshot::channel();
         self.cmd_tx
-            .send(OutboundMrp::Send(bytes))
+            .send(OutboundMrp::Send { bytes, sent })
             .await
-            .map_err(|_| Error::SessionClosed)
+            .map_err(|_| Error::SessionClosed)?;
+        sent_rx.await.map_err(|_| Error::SessionClosed)?
     }
 
     /// Check whether the underlying MRP data channel is still alive.
