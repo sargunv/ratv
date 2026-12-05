@@ -23,6 +23,8 @@ use crate::rtsp::{
 use crate::{Error, Result};
 
 const FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
+/// A keepalive slower than this means the peer is gone.
+const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 enum OutboundMrp {
     /// Fire a message; `sent` resolves once its frame is written to the socket.
@@ -269,15 +271,26 @@ impl AirPlayMrpClient {
         });
 
         // Background RTSP /feedback keepalive task (every 2 seconds).
+        // Dropping `keepalive_lost` when this task ends tells the data task to
+        // shut down, so watchers see the session close instead of going quiet.
+        let (keepalive_lost, mut keepalive_lost_rx) = oneshot::channel::<()>();
         let feedback_task = tokio::spawn(async move {
+            let _keepalive_lost = keepalive_lost;
             let mut ticker = tokio::time::interval(FEEDBACK_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                if let Err(err) = rtsp.feedback().await {
-                    warn!(error = %err, "AirPlay RTSP /feedback keepalive failed");
-                    break;
+                match tokio::time::timeout(FEEDBACK_TIMEOUT, rtsp.feedback()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        warn!(error = %err, "AirPlay RTSP /feedback keepalive failed");
+                        break;
+                    }
+                    Err(_) => {
+                        warn!("AirPlay RTSP /feedback keepalive timed out");
+                        break;
+                    }
                 }
             }
         });
@@ -314,6 +327,10 @@ impl AirPlayMrpClient {
 
             loop {
                 tokio::select! {
+                    _ = &mut keepalive_lost_rx => {
+                        debug!("AirPlay keepalive ended; closing DataStream");
+                        break;
+                    }
                     frame_res = read_data_frame(&mut data_stream) => {
                         match frame_res {
                             Ok(frame) => {
@@ -553,6 +570,10 @@ impl AirPlayMrpClient {
     }
 
     /// Check whether the underlying MRP data channel is still alive.
+    ///
+    /// The session closes when the DataStream drops or a `/feedback` keepalive
+    /// fails or goes unanswered for 5 seconds; the watch receivers then report
+    /// the sender as closed.
     pub fn is_alive(&self) -> bool {
         !self.cmd_tx.is_closed() && self.tasks.iter().all(|t| !t.is_finished())
     }
