@@ -7,6 +7,7 @@ members = [
   "crates/ratv-companion",
   "crates/ratv-mrp",
   "crates/ratv-airplay",
+  "crates/ratv-cli",
 ]
 
 [workspace.package]
@@ -26,6 +27,7 @@ missing_docs = "warn"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
+ratv = { version = "0.1.0", path = "crates/ratv" }
 ratv-opack = { version = "0.1.0", path = "crates/ratv-opack" }
 ratv-hap = { version = "0.1.0", path = "crates/ratv-hap" }
 ratv-companion = { version = "0.1.0", path = "crates/ratv-companion" }

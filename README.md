@@ -13,6 +13,7 @@ Pure-Rust, modular Apple TV protocol library supporting modern tvOS (tvOS
 | [`ratv-companion`](./crates/ratv-companion) | Companion Link (`_companion-link._tcp`) remote HID buttons, touch/swipe, Siri voice, apps, Up Next, profiles, controls, and RTI keyboard (`NSKeyedArchiver`) | `tokio`                 |
 | [`ratv-mrp`](./crates/ratv-mrp)             | Zero-protoc Media Remote Protocol (MRP) Protobuf codec, command builders, artwork parser, and `NowPlayingTracker`                                            | Sync (no `tokio`)       |
 | [`ratv-airplay`](./crates/ratv-airplay)     | AirPlay 2 (`_airplay._tcp`) RTSP session, EventChannel, DataStreamChannel MRP tunnel, `/feedback` keepalive, live `NowPlaying` / artwork / volume            | `tokio`                 |
+| [`ratv-cli`](./crates/ratv-cli)             | `ratv` command-line remote for scripting: scan, pair, buttons, text, apps, playback, volume, power, `watch`, `batch`                                         | `tokio`                 |
 
 ## Usage
 

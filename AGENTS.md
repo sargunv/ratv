@@ -22,6 +22,9 @@ HAP pairing/encryption, Companion Link + RTI keyboard, Media Remote Protocol
 - `crates/ratv-airplay/` — AirPlay 2 (`_airplay._tcp`) RTSP session,
   EventChannel, DataStreamChannel MRP tunnel, `/feedback` keepalive, pairing,
   and live `AirPlayMrpClient`.
+- `crates/ratv-cli/` — `ratv` binary: scripting CLI (scan, pair, buttons, text,
+  apps, playback, volume, power, `watch`, `batch`) with documented exit codes
+  and `--json` output.
 
 ## Dev tool commands
 
