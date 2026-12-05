@@ -12,6 +12,7 @@ use ratv_opack::{self as opack, OpackValue};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::task::AbortHandle;
 use tracing::{debug, info, warn};
 
 use crate::decoders::{
@@ -72,7 +73,29 @@ pub struct CompanionClient {
     text_input: Arc<StdMutex<Option<TextInputSession>>>,
     media_control_flags: Arc<StdMutex<MediaControlFlags>>,
     session_id: Arc<StdMutex<Option<u64>>>,
-    task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    io_tasks: Arc<IoTasks>,
+}
+
+/// The connection's reader and writer tasks. Stopped by [`CompanionClient::disconnect`], or when
+/// the last client handle is dropped, such as when `connect` is cancelled during session setup.
+/// Each task holds a handle to the other's channel, so neither ends on its own until the socket
+/// fails.
+struct IoTasks {
+    reader: AbortHandle,
+    writer: AbortHandle,
+}
+
+impl IoTasks {
+    fn abort(&self) {
+        self.reader.abort();
+        self.writer.abort();
+    }
+}
+
+impl Drop for IoTasks {
+    fn drop(&mut self) {
+        self.abort();
+    }
 }
 
 impl fmt::Debug for CompanionClient {
@@ -373,6 +396,8 @@ impl CompanionClient {
         });
 
         let pending_writer = pending.clone();
+        let reader = reader_task.abort_handle();
+        let stop_reader = reader.clone();
         let writer_task = tokio::spawn(async move {
             let mut xid: u64 = u64::from(rand::rng().random_range(1u16..=60000));
             while let Some(frame) = rx.recv().await {
@@ -441,7 +466,7 @@ impl CompanionClient {
                     break;
                 }
             }
-            reader_task.abort();
+            stop_reader.abort();
         });
 
         let client = Self {
@@ -451,7 +476,10 @@ impl CompanionClient {
             text_input,
             media_control_flags,
             session_id: Arc::new(StdMutex::new(None)),
-            task: Arc::new(Mutex::new(Some(writer_task))),
+            io_tasks: Arc::new(IoTasks {
+                reader,
+                writer: writer_task.abort_handle(),
+            }),
         };
 
         // 3. Companion Link session setup (exact tvOS 17–26+ sequence)
@@ -613,9 +641,7 @@ impl CompanionClient {
             .await;
         let _ = self.request("_tiStop", OpackValue::Dict(Vec::new())).await;
 
-        if let Some(handle) = self.task.lock().await.take() {
-            handle.abort();
-        }
+        self.io_tasks.abort();
         Ok(())
     }
 
@@ -1458,6 +1484,21 @@ fn play_media_content(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn dropping_io_tasks_stops_both_tasks() {
+        use std::future::pending;
+
+        let reader = tokio::spawn(pending::<()>());
+        let writer = tokio::spawn(pending::<()>());
+        let tasks = super::IoTasks {
+            reader: reader.abort_handle(),
+            writer: writer.abort_handle(),
+        };
+        drop(tasks);
+        assert!(reader.await.unwrap_err().is_cancelled());
+        assert!(writer.await.unwrap_err().is_cancelled());
+    }
+
     use super::*;
 
     #[test]
