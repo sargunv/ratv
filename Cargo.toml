@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/ratv",
+  "crates/ratv-opack",
+  "crates/ratv-hap",
+  "crates/ratv-companion",
+  "crates/ratv-mrp",
+  "crates/ratv-airplay",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.85"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/sargunv/ratv"
+keywords = ["apple-tv", "tvos", "companion-link", "airplay", "mrp"]
+categories = ["network-programming", "multimedia", "encoding"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+ratv-opack = { version = "0.1.0", path = "crates/ratv-opack" }
+ratv-hap = { version = "0.1.0", path = "crates/ratv-hap" }
+ratv-companion = { version = "0.1.0", path = "crates/ratv-companion" }
+ratv-mrp = { version = "0.1.0", path = "crates/ratv-mrp" }
+ratv-airplay = { version = "0.1.0", path = "crates/ratv-airplay" }
+
+chacha20poly1305 = "0.11.0"
+cipher = "0.5.2"
+curve25519-dalek = "5.1.0"
+ed25519-dalek = "3.0.0"
+hex = "0.4.3"
+hkdf = "0.13.0"
+num-bigint = "0.4.8"
+plist = "1.8"
+rand = "0.10.4"
+serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.11.3"
+socket2 = { version = "0.6.5", features = ["all"] }
+thiserror = "2.0"
+tokio = { version = "1.54.1", default-features = false }
+tracing = "0.1"
+uuid = { version = "1.17", features = ["v4"] }

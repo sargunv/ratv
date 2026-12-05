@@ -1,0 +1,31 @@
+[package]
+name = "ratv-hap"
+description = "Pure-Rust HomeKit Accessory Protocol (HAP) TLV8, SRP-6a Pair-Setup, Pair-Verify, and ChaCha20-Poly1305 transport"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["hap", "homekit", "srp", "airplay", "apple-tv"]
+categories = ["authentication", "cryptography", "network-programming"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["tokio"]
+tokio = ["dep:tokio"]
+
+[dependencies]
+chacha20poly1305.workspace = true
+cipher.workspace = true
+curve25519-dalek.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+hkdf.workspace = true
+num-bigint.workspace = true
+rand.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, optional = true, features = ["io-util", "net"] }
+uuid.workspace = true

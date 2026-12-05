@@ -1,0 +1,31 @@
+[package]
+name = "ratv"
+description = "Pure-Rust Apple TV client library (Companion Link, AirPlay 2 / MRP, HAP pairing, OPACK, RTI keyboard, mDNS discovery)"
+readme = "../../README.md"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["companion", "airplay", "discovery"]
+companion = ["dep:ratv-companion", "dep:ratv-opack", "dep:ratv-hap"]
+airplay = ["dep:ratv-airplay", "dep:ratv-mrp", "dep:ratv-hap"]
+discovery = ["dep:serde", "dep:socket2", "dep:thiserror", "dep:tokio"]
+
+[dependencies]
+ratv-airplay = { workspace = true, optional = true }
+ratv-companion = { workspace = true, optional = true }
+ratv-hap = { workspace = true, optional = true }
+ratv-mrp = { workspace = true, optional = true }
+ratv-opack = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+socket2 = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["net", "time"] }

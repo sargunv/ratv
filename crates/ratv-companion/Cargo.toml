@@ -1,0 +1,31 @@
+[package]
+name = "ratv-companion"
+description = "Pure-Rust Apple TV Companion Link (_companion-link._tcp) and Remote Text Input (RTI) client"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["apple-tv", "tvos", "companion-link", "rti", "remote"]
+categories = ["network-programming", "multimedia"]
+
+[lints]
+workspace = true
+
+[dependencies]
+plist.workspace = true
+rand.workspace = true
+ratv-hap.workspace = true
+ratv-opack.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = [
+  "io-util",
+  "macros",
+  "net",
+  "rt",
+  "sync",
+  "time",
+] }
+tracing.workspace = true
+uuid.workspace = true
