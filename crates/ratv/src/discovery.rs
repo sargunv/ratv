@@ -29,19 +29,26 @@ pub type Result<T> = std::result::Result<T, DiscoveryError>;
 /// Discovered Apple TV service endpoints from LAN mDNS.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredAtv {
-    /// Human-readable Bonjour instance name (e.g. `"Living Room"`).
+    /// Human-readable Bonjour instance name (e.g. `"Living Room"`), with its
+    /// original capitalization.
     pub name: String,
     /// Advertised `.local` hostname (lowercased).
     pub host: String,
     /// Resolved IPv4 address from mDNS A records, if observed.
     pub ip: Option<IpAddr>,
-    /// Apple hardware model identifier from `rpMd` / `model` TXT records.
+    /// Apple hardware model identifier from the AirPlay `model` TXT record,
+    /// falling back to the Companion `rpMd` TXT record.
     pub model: Option<String>,
     /// Ephemeral Companion Link TCP port (`_companion-link._tcp.local`).
     pub companion_port: Option<u16>,
     /// AirPlay 2 TCP port (`_airplay._tcp.local`, typically 7000).
     pub airplay_port: Option<u16>,
-    /// Device MAC / identifier from `deviceid` / `rpBA` TXT records.
+    /// Stable device identifier (MAC address, e.g. `"AA:BB:CC:DD:EE:FF"`) from
+    /// the AirPlay `deviceid` TXT record.
+    ///
+    /// `None` when the device's AirPlay service was not observed. The
+    /// Companion `rpBA` TXT record is deliberately not used because tvOS
+    /// rotates it.
     pub device_id: Option<String>,
 }
 
@@ -112,9 +119,19 @@ fn read_dns_name(pkt: &[u8], mut pos: usize) -> Option<(String, usize)> {
     Some((labels.join("."), end_pos))
 }
 
+#[derive(Debug)]
+struct SrvRecord {
+    /// Service instance name with its original capitalization.
+    instance: String,
+    /// Lowercased target hostname.
+    target: String,
+    port: u16,
+}
+
 #[derive(Debug, Default)]
 struct RawMdnsRecords {
-    srv: BTreeMap<String, (String, u16)>,
+    /// SRV records keyed by lowercased service instance name.
+    srv: BTreeMap<String, SrvRecord>,
     txt: BTreeMap<String, BTreeMap<String, String>>,
     a: BTreeMap<String, Ipv4Addr>,
 }
@@ -181,8 +198,15 @@ fn parse_mdns_packet(pkt: &[u8], out: &mut RawMdnsRecords) {
             33 if rdlen >= 6 => {
                 let port = u16::from_be_bytes([rdata[4], rdata[5]]);
                 if let Some((target, _)) = read_dns_name(pkt, rdata_start + 6) {
-                    out.srv
-                        .insert(name_lower, (target.to_ascii_lowercase(), port));
+                    let instance = name.split("._").next().unwrap_or(&name).to_string();
+                    out.srv.insert(
+                        name_lower,
+                        SrvRecord {
+                            instance,
+                            target: target.to_ascii_lowercase(),
+                            port,
+                        },
+                    );
                 }
             }
             _ => {}
@@ -218,6 +242,50 @@ fn open_mdns_socket() -> Result<(UdpSocket, bool)> {
     Ok((UdpSocket::from_std(std_sock)?, false))
 }
 
+const COMPANION_SUFFIX: &str = "._companion-link._tcp.local";
+const AIRPLAY_SUFFIX: &str = "._airplay._tcp.local";
+
+/// Merge raw SRV/TXT/A records into one [`DiscoveredAtv`] per target host.
+fn merge_records(records: &RawMdnsRecords) -> Vec<DiscoveredAtv> {
+    let mut by_host: BTreeMap<String, DiscoveredAtv> = BTreeMap::new();
+    for (svc_name, srv) in &records.srv {
+        let is_companion = svc_name.ends_with(COMPANION_SUFFIX);
+        let is_airplay = svc_name.ends_with(AIRPLAY_SUFFIX);
+        if !is_companion && !is_airplay {
+            continue;
+        }
+        let entry = by_host
+            .entry(srv.target.clone())
+            .or_insert_with(|| DiscoveredAtv {
+                name: srv.instance.clone(),
+                host: srv.target.clone(),
+                ..Default::default()
+            });
+        if entry.ip.is_none() {
+            entry.ip = records.a.get(&srv.target).copied().map(IpAddr::V4);
+        }
+        let txt = records.txt.get(svc_name);
+        if is_companion {
+            entry.companion_port = Some(srv.port);
+            if entry.model.is_none() {
+                entry.model = txt.and_then(|t| t.get("rpMd")).cloned();
+            }
+        }
+        if is_airplay {
+            entry.airplay_port = Some(srv.port);
+            // AirPlay names the device the way the user configured it; prefer it.
+            entry.name = srv.instance.clone();
+            if let Some(model) = txt.and_then(|t| t.get("model")) {
+                entry.model = Some(model.clone());
+            }
+            if let Some(id) = txt.and_then(|t| t.get("deviceid")) {
+                entry.device_id = Some(id.to_ascii_uppercase());
+            }
+        }
+    }
+    by_host.into_values().collect()
+}
+
 /// Discover Apple TVs on the LAN via mDNS (`_companion-link._tcp.local` and `_airplay._tcp.local`).
 pub async fn discover(timeout: Duration) -> Result<Vec<DiscoveredAtv>> {
     let (sock, bound_5353) = open_mdns_socket()?;
@@ -245,42 +313,7 @@ pub async fn discover(timeout: Duration) -> Result<Vec<DiscoveredAtv>> {
         }
     }
 
-    let mut by_host: BTreeMap<String, DiscoveredAtv> = BTreeMap::new();
-    for (svc_name, (host, port)) in &records.srv {
-        let is_companion = svc_name.ends_with("._companion-link._tcp.local");
-        let is_airplay = svc_name.ends_with("._airplay._tcp.local");
-        if !is_companion && !is_airplay {
-            continue;
-        }
-        let instance_name = svc_name.split("._").next().unwrap_or(host).to_string();
-        let entry = by_host
-            .entry(host.clone())
-            .or_insert_with(|| DiscoveredAtv {
-                name: instance_name,
-                host: host.clone(),
-                ip: records.a.get(host).copied().map(IpAddr::V4),
-                ..Default::default()
-            });
-        if entry.ip.is_none() {
-            entry.ip = records.a.get(host).copied().map(IpAddr::V4);
-        }
-        if is_companion {
-            entry.companion_port = Some(*port);
-        }
-        if is_airplay {
-            entry.airplay_port = Some(*port);
-        }
-        if let Some(txt) = records.txt.get(svc_name) {
-            if let Some(m) = txt.get("rpMd").or_else(|| txt.get("model")) {
-                entry.model = Some(m.clone());
-            }
-            if let Some(id) = txt.get("deviceid").or_else(|| txt.get("rpBA")) {
-                entry.device_id = Some(id.clone());
-            }
-        }
-    }
-
-    Ok(by_host.into_values().collect())
+    Ok(merge_records(&records))
 }
 
 /// Resolve the current ephemeral Companion Link TCP port for a given Apple TV IP.
@@ -303,5 +336,67 @@ mod tests {
         assert_eq!(name, "_companion-link._tcp.local");
         assert_eq!(&pkt[end..end + 2], &12u16.to_be_bytes());
         assert_eq!(&pkt[end + 2..end + 4], &0x8001u16.to_be_bytes());
+    }
+
+    fn txt(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    fn records() -> RawMdnsRecords {
+        let mut r = RawMdnsRecords::default();
+        for (svc, port) in [
+            ("living room._airplay._tcp.local", 7000),
+            ("living room._companion-link._tcp.local", 49153),
+        ] {
+            r.srv.insert(
+                svc.into(),
+                SrvRecord {
+                    instance: "Living Room".into(),
+                    target: "living-room.local".into(),
+                    port,
+                },
+            );
+        }
+        r.txt.insert(
+            "living room._airplay._tcp.local".into(),
+            txt(&[("deviceid", "aa:bb:cc:dd:ee:ff"), ("model", "AppleTV14,1")]),
+        );
+        r.txt.insert(
+            "living room._companion-link._tcp.local".into(),
+            txt(&[("rpBA", "11:22:33:44:55:66"), ("rpMd", "AppleTV-companion")]),
+        );
+        r.a.insert("living-room.local".into(), Ipv4Addr::new(192, 0, 2, 10));
+        r
+    }
+
+    #[test]
+    fn merge_prefers_stable_airplay_identity() {
+        let devices = merge_records(&records());
+        assert_eq!(
+            devices,
+            vec![DiscoveredAtv {
+                name: "Living Room".into(),
+                host: "living-room.local".into(),
+                ip: Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))),
+                model: Some("AppleTV14,1".into()),
+                companion_port: Some(49153),
+                airplay_port: Some(7000),
+                device_id: Some("AA:BB:CC:DD:EE:FF".into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn merge_companion_only_has_no_device_id() {
+        let mut r = records();
+        r.srv.remove("living room._airplay._tcp.local");
+        let devices = merge_records(&r);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].device_id, None);
+        assert_eq!(devices[0].model.as_deref(), Some("AppleTV-companion"));
+        assert_eq!(devices[0].airplay_port, None);
     }
 }
