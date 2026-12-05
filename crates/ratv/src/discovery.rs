@@ -297,28 +297,44 @@ async fn browse(
 
     // When bound to 5353, request multicast (QM); on ephemeral port, request unicast (QU).
     let qu = !bound_5353;
-    for svc in ["_companion-link._tcp.local", "_airplay._tcp.local"] {
-        let pkt = build_ptr_query(svc, qu);
-        let _ = sock.send_to(&pkt, target).await;
-    }
+    let queries: Vec<Vec<u8>> = ["_companion-link._tcp.local", "_airplay._tcp.local"]
+        .into_iter()
+        .map(|svc| build_ptr_query(svc, qu))
+        .collect();
 
     let mut records = RawMdnsRecords::default();
-    let deadline = Instant::now() + timeout;
+    let start = Instant::now();
+    let deadline = start + timeout;
     let mut buf = [0u8; 4096];
+    // Query at 0s, 1s, 3s, 7s, ...: UDP queries get lost, and sleeping devices
+    // (or their Bonjour sleep proxy) may miss the first one.
+    let mut next_query = start;
+    let mut query_gap = Duration::from_secs(1);
 
     loop {
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
+        let now = Instant::now();
+        if now >= deadline {
             break;
         }
-        match tokio::time::timeout(rem, sock.recv_from(&mut buf)).await {
+        if now >= next_query {
+            for pkt in &queries {
+                let _ = sock.send_to(pkt, target).await;
+            }
+            next_query = now + query_gap;
+            query_gap *= 2;
+        }
+        let wait = deadline
+            .min(next_query)
+            .saturating_duration_since(Instant::now());
+        match tokio::time::timeout(wait, sock.recv_from(&mut buf)).await {
             Ok(Ok((n, _src))) => {
                 parse_mdns_packet(&buf[..n], &mut records);
                 if done(&merge_records(&records)) {
                     break;
                 }
             }
-            Ok(Err(_)) | Err(_) => break,
+            Ok(Err(_)) => break,
+            Err(_) => {}
         }
     }
 
