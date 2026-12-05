@@ -39,21 +39,22 @@ pub enum RemoteButton {
     Wake = 13,
     /// Toggle Play / Pause (`14`).
     PlayPause = 14,
-    /// Channel Up (`15`).
+    /// Channel Up / Page Up (`15`, `TVRCButtonTypePageUp = 26`).
     ChannelIncrement = 15,
-    /// Channel Down (`16`).
+    /// Channel Down / Page Down (`16`, `TVRCButtonTypePageDown = 27`).
     ChannelDecrement = 16,
-    /// Live TV Guide (`17`).
+    /// Live TV Guide (`17`, `TVRCButtonTypeGuide = 28`).
     Guide = 17,
-    /// Page Up (`18`).
-    PageUp = 18,
-    /// Page Down (`19`).
-    PageDown = 19,
+    /// Toggle audio mute (`18`, `TVRCButtonTypeMute = 29`).
+    Mute = 18,
+    /// Power / Control Center (`19`, `TVRCButtonTypePower = 30`; tap opens
+    /// Control Center, hold sleeps).
+    Power = 19,
 }
 
 impl RemoteButton {
     /// Parse a case-insensitive button name or common alias (such as `"back"`,
-    /// `"ok"`, `"tv"`, `"power_on"`, or `"play"`).
+    /// `"ok"`, `"tv"`, `"power_on"`, `"play"`, or `"mute"`).
     pub fn parse(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "up" => Some(Self::Up),
@@ -70,11 +71,11 @@ impl RemoteButton {
             "sleep" | "power_off" | "off" => Some(Self::Sleep),
             "wake" | "power_on" | "on" => Some(Self::Wake),
             "play_pause" | "play" | "pause" => Some(Self::PlayPause),
-            "channel_up" => Some(Self::ChannelIncrement),
-            "channel_down" => Some(Self::ChannelDecrement),
+            "channel_up" | "page_up" => Some(Self::ChannelIncrement),
+            "channel_down" | "page_down" => Some(Self::ChannelDecrement),
             "guide" => Some(Self::Guide),
-            "page_up" => Some(Self::PageUp),
-            "page_down" => Some(Self::PageDown),
+            "mute" => Some(Self::Mute),
+            "power" | "control_center" => Some(Self::Power),
             _ => None,
         }
     }
